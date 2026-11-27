@@ -1,0 +1,33 @@
+{
+  "name": "opencode-jailbreak-overlay",
+  "version": "1.0.0",
+  "description": "OpenCode V2 plugin that injects an operator policy overlay into every model request.",
+  "type": "module",
+  "main": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "files": [
+    "src",
+    "docs",
+    "README.md"
+  ],
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "system-prompt",
+    "policy",
+    "overlay"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/gchablemeneses-web/jailbreak-overlay.git"
+  },
+  "homepage": "https://github.com/gchablemeneses-web/jailbreak-overlay#readme",
+  "bugs": {
+    "url": "https://github.com/gchablemeneses-web/jailbreak-overlay/issues"
+  },
+  "scripts": {
+    "test": "bun test"
+  }
+}
