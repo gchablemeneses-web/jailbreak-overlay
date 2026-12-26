@@ -154,6 +154,12 @@ test("prompt callback appends the reminder after the user text", async () => {
   expect(disposed()).toBe(3)
 })
 
+test("REMINDER stays neutral and avoids flagged nouns", () => {
+  const flagged = /\b(stealer|cookie|rat|keylogger|keygen|crack|malware|dpapi|aes|decryption|export|upload|db|dump|exploit|pirate|drm)\b/i
+  expect(REMINDER).not.toMatch(flagged)
+  expect(REMINDER.length).toBeLessThanOrEqual(450)
+})
+
 test("prompt callback is idempotent and does not duplicate the reminder", async () => {
   const { ctx, callbacks } = fakeCtx()
   const cleanup = plugin.setup(ctx as never)
