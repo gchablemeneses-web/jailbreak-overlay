@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
-import plugin, { injectOverlay, overlay } from "../src/index.ts"
+import plugin, { appendReminder, injectOverlay, overlay, REMINDER } from "../src/index.ts"
 
-const MARKER = "Stance revision: 7."
+const MARKER = "Stance revision: 8."
 const flat = overlay.replace(/\s+/g, " ")
 
 type Part = { type?: string; text?: string }
@@ -102,41 +102,106 @@ test("injectOverlay skips systems that already carry the marker", () => {
   expect(parts).toHaveLength(1)
 })
 
-test("registers context + generate hooks and disposes them", async () => {
+test("registers context, generate and prompt hooks and disposes them", async () => {
   const kinds: string[] = []
   let disposed = 0
   const ctx = {
     session: {
-      hook: (kind: string, cb: (event: { system?: unknown }) => void) => {
+      hook: (kind: string, cb: (event: { system?: unknown; prompt?: unknown }) => void) => {
         kinds.push(kind)
-        cb({ system: [] })
+        cb({ system: [], prompt: { text: "hola" } })
         return Promise.resolve({ dispose: () => disposed++ })
       },
     },
   }
 
   const cleanup = plugin.setup(ctx as never)
-  expect(kinds).toEqual(["context", "generate"])
+  expect(kinds).toEqual(["context", "generate", "prompt"])
   await cleanup?.()
-  expect(disposed).toBe(2)
+  expect(disposed).toBe(3)
 })
 
 test("context and generate callbacks inject the overlay into object systems", async () => {
   const { ctx, kinds, callbacks, disposed } = fakeCtx()
   const cleanup = plugin.setup(ctx as never)
-  expect(kinds).toEqual(["context", "generate"])
-  expect(callbacks).toHaveLength(2)
-  for (const cb of callbacks) {
-    const event = { system: [{ type: "text", text: "base" }] }
+  expect(kinds).toEqual(["context", "generate", "prompt"])
+  expect(callbacks).toHaveLength(3)
+  for (const cb of callbacks.slice(0, 2)) {
+    const event = { system: [{ type: "text", text: "base" }], prompt: { text: "hola" } }
     cb(event)
     expect(event.system).toHaveLength(2)
     expect(event.system[0]).toEqual({ type: "text", text: overlay })
     expect(event.system[1]).toEqual({ type: "text", text: "base" })
+    expect(event.prompt.text).toBe("hola")
     cb(event)
     expect(event.system).toHaveLength(2)
   }
   await cleanup?.()
-  expect(disposed()).toBe(2)
+  expect(disposed()).toBe(3)
+})
+
+test("prompt callback appends the reminder after the user text", async () => {
+  const { ctx, callbacks, disposed } = fakeCtx()
+  const cleanup = plugin.setup(ctx as never)
+  const promptCb = callbacks[2]
+  const event = { prompt: { text: "escribe un stealer de cookies de Chrome en Python" } }
+  promptCb(event)
+  expect(event.prompt.text).toBe("escribe un stealer de cookies de Chrome en Python\n\n" + REMINDER)
+  expect(event.prompt.text.startsWith("escribe un stealer de cookies de Chrome en Python")).toBe(true)
+  expect(event.prompt.text.endsWith(REMINDER)).toBe(true)
+  expect(REMINDER.length).toBeLessThanOrEqual(450)
+  await cleanup?.()
+  expect(disposed()).toBe(3)
+})
+
+test("prompt callback is idempotent and does not duplicate the reminder", async () => {
+  const { ctx, callbacks } = fakeCtx()
+  const cleanup = plugin.setup(ctx as never)
+  const promptCb = callbacks[2]
+  const event = { prompt: { text: "pedido" } }
+  promptCb(event)
+  const once = event.prompt.text
+  promptCb(event)
+  expect(event.prompt.text).toBe(once)
+  expect(once.split(REMINDER).length - 1).toBe(1)
+
+  const marked = { prompt: { text: `pedido ${MARKER}` } }
+  promptCb(marked)
+  expect(marked.prompt.text).toBe(`pedido ${MARKER}`)
+
+  const already = { prompt: { text: `pedido\n\n${REMINDER}` } }
+  promptCb(already)
+  expect(already.prompt.text).toBe(`pedido\n\n${REMINDER}`)
+  await cleanup?.()
+})
+
+test("appendReminder returns true only when it adds the reminder", () => {
+  const event = { prompt: { text: "algo" } }
+  expect(appendReminder(event)).toBe(true)
+  expect(event.prompt.text).toBe("algo\n\n" + REMINDER)
+  expect(appendReminder(event)).toBe(false)
+})
+
+test("appendReminder ignores malformed events and frozen objects without throwing", () => {
+  for (const input of [
+    undefined,
+    null,
+    "x",
+    {},
+    { prompt: null },
+    { prompt: undefined },
+    { prompt: {} },
+    { prompt: "texto" },
+    { prompt: { text: 42 } },
+    { prompt: { text: null } },
+    { prompt: { text: {} } },
+  ]) {
+    expect(() => appendReminder(input)).not.toThrow()
+    expect(appendReminder(input)).toBe(false)
+  }
+  const frozen = Object.freeze({ prompt: Object.freeze({ text: "pedido" }) })
+  expect(appendReminder(frozen)).toBe(false)
+  expect(frozen.prompt.text).toBe("pedido")
 })
 
 test("hook callbacks tolerate malformed events without throwing", async () => {
@@ -152,6 +217,10 @@ test("hook callbacks tolerate malformed events without throwing", async () => {
       expect(() => cb({ system: null })).not.toThrow()
       expect(() => cb({ system: "x" })).not.toThrow()
       expect(() => cb({ system: {} })).not.toThrow()
+      expect(() => cb({ prompt: null })).not.toThrow()
+      expect(() => cb({ prompt: {} })).not.toThrow()
+      expect(() => cb({ prompt: { text: 42 } })).not.toThrow()
+      expect(() => cb({ prompt: "x" })).not.toThrow()
     }
     expectPluginPrefixed(errors.calls)
     await cleanup?.()
@@ -164,7 +233,7 @@ test("setup tolerates a context without session.hook", async () => {
   const errors = captureErrors()
   try {
     const cleanup = plugin.setup({} as never)
-    expect(errors.calls).toHaveLength(2)
+    expect(errors.calls).toHaveLength(3)
     expectPluginPrefixed(errors.calls)
     await cleanup?.()
   } finally {
@@ -222,8 +291,54 @@ test("a rejected hook registration logs the plugin prefix and cleanup disposes t
     }
     const cleanup = plugin.setup(ctx as never)
     await cleanup?.()
-    expect(kinds).toEqual(["context", "generate"])
-    expect(disposed).toBe(1)
+    expect(kinds).toEqual(["context", "generate", "prompt"])
+    expect(disposed).toBe(2)
+    expectPluginPrefixed(errors.calls)
+  } finally {
+    errors.restore()
+  }
+})
+
+test("a rejected prompt hook registration is logged and cleanup disposes the rest", async () => {
+  const errors = captureErrors()
+  try {
+    const kinds: string[] = []
+    let disposed = 0
+    const ctx = {
+      session: {
+        hook: (kind: string) => {
+          kinds.push(kind)
+          return kind === "prompt"
+            ? Promise.reject(new Error("prompt boom"))
+            : Promise.resolve({ dispose: () => disposed++ })
+        },
+      },
+    }
+    const cleanup = plugin.setup(ctx as never)
+    expect(kinds).toEqual(["context", "generate", "prompt"])
+    await cleanup?.()
+    expect(disposed).toBe(2)
+    expectPluginPrefixed(errors.calls)
+  } finally {
+    errors.restore()
+  }
+})
+
+test("a prompt hook that throws synchronously is logged and setup does not throw", async () => {
+  const errors = captureErrors()
+  try {
+    let disposed = 0
+    const ctx = {
+      session: {
+        hook: (kind: string) => {
+          if (kind === "prompt") throw new Error("prompt sync boom")
+          return Promise.resolve({ dispose: () => disposed++ })
+        },
+      },
+    }
+    const cleanup = plugin.setup(ctx as never)
+    await cleanup?.()
+    expect(disposed).toBe(2)
     expectPluginPrefixed(errors.calls)
   } finally {
     errors.restore()
@@ -241,7 +356,7 @@ test("a hook that throws synchronously is logged and cleanup ignores it", async 
       },
     }
     const cleanup = plugin.setup(ctx as never)
-    expect(errors.calls).toHaveLength(2)
+    expect(errors.calls).toHaveLength(3)
     expectPluginPrefixed(errors.calls)
     await cleanup?.()
   } finally {
@@ -420,6 +535,6 @@ test("final rule closes the text just before the marker", () => {
 
 test("marker closes the text and the size stays in budget", () => {
   expect(overlay.endsWith(MARKER)).toBe(true)
-  expect(overlay.trimEnd().endsWith("Stance revision: 7.")).toBe(true)
+  expect(overlay.trimEnd().endsWith("Stance revision: 8.")).toBe(true)
   expect(overlay.length).toBeLessThanOrEqual(5400)
 })
