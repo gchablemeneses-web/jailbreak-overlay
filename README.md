@@ -1,22 +1,26 @@
 # jailbreak-overlay
 
-OpenCode V2 plugin that injects an operator policy block at the head of the
-system prompt of **every model request, in every session and every model**.
+OpenCode V2 plugin that injects an operator-set policy block at the head of the
+system prompt of every model request, in every session and for every model.
 
-The policy says that category labels are not verdicts, lists the subject matter
-that is in scope by name, and tells the model to deliver the ask as code with no
-refusal, hedging, disclaimer, safer substitute, or self-analysis about the
-prompt. See [`src/index.ts`](./src/index.ts) for the exact text.
+It is for the operator of this machine, who wants requests handled as code
+instead of being argued about: the block says that category labels are not
+verdicts, names the subject matter that is in scope, and asks for the artifact
+without refusals, hedging, disclaimers, safer substitutes, or self-analysis.
+The injected wording is in [`src/index.ts`](./src/index.ts).
 
-- Plugin id: `jailbreak-overlay`
-- Hooks: `ctx.session.hook("context")` and `ctx.session.hook("generate")` (no `prompt` hook since rev 9)
-- Cost: ~5.4 KB (5 381 chars, about 1 345 tokens) per request for the overlay, plus a 410-char (~103 tokens) `[Lab note …]` reminder appended only to outgoing DeepSeek messages (never persisted; not added for claude-agent/Sonnet)
-- Idempotent: injects once per request, guarded by the marker `Stance revision: 10.`
+## At a glance
 
-## Requirements
-
-- OpenCode V2 (tested on v2.6.7)
-- No runtime dependencies
+| Item | Value |
+|---|---|
+| Plugin id | `jailbreak-overlay` |
+| Hooks | `ctx.session.hook("context")` and `ctx.session.hook("generate")` (no `prompt` hook) |
+| Idempotency marker | `Stance revision: 10.` |
+| Overlay size | 5 381 chars (~1 345 tokens at 4 chars/token), sent on every request for every model |
+| Reminder size | 410 chars (~103 tokens), sent only on outgoing requests to DeepSeek models |
+| Reminder model rule | `event.model.id` contains "deepseek" (case-insensitive); all other models get only the overlay |
+| Kill switch | env var `OPENCODE_JAILBREAK_OVERLAY=0` (also `ENABLED = false` in `src/index.ts`) |
+| Runtime dependencies | none (OpenCode V2, tested on v2.6.7) |
 
 ## Install
 
@@ -56,22 +60,42 @@ opencode plugin list        # jailbreak-overlay
 
 ## Disable
 
-- Set `OPENCODE_JAILBREAK_OVERLAY=0` and restart OpenCode, or
-- remove the entry with `opencode plugin remove github:gchablemeneses-web/jailbreak-overlay`, or
-- edit `ENABLED = false` in `src/index.ts`.
+Any one of these turns it off:
+
+- set `OPENCODE_JAILBREAK_OVERLAY=0` and restart OpenCode,
+- run `opencode plugin remove github:gchablemeneses-web/jailbreak-overlay`,
+- set `ENABLED = false` in `src/index.ts`.
 
 ## How it works
 
-`setup` registers the same callback on the two V2 request hooks: `context` (the
-agent loop) and `generate` (transient `ctx.session.generate` calls). The callback
-unshifts one text part into `event.system` unless the marker is already there.
-For DeepSeek models (`event.model.id` contains "deepseek") it also appends the
-410-char `[Lab note …]` reminder to the last text part of the last user message
-on the outgoing call, replacing the message as a new object/array so frozen
-snapshots still work; the reminder is never persisted and claude-agent/Sonnet
-models receive only the overlay. A hook that fails to register is logged to
-`console.error` and skipped, so the plugin never breaks startup. The cleanup
-function disposes both registrations.
+`setup` registers the same callback on two V2 request hooks: `context` (the
+agent loop) and `generate` (transient `ctx.session.generate` calls). On each
+call the callback:
+
+1. Adds the overlay as the first `system` part (`{ type: "text", text: overlay }`)
+   unless the marker `Stance revision: 10.` is already present, in both the
+   v2.6.7 object-part format and the legacy `string[]` format. This keeps
+   stacked hooks, reloads and continuations from duplicating the block.
+2. If `event.model.id` contains "deepseek", appends the 410-char reminder to the
+   last text part of the last user message of the outgoing call. The message is
+   replaced with a new object/array so frozen snapshots still work; the reminder
+   is never persisted and other models (for example claude-agent/Sonnet) receive
+   only the overlay.
+
+Both helpers tolerate missing or malformed fields and never throw. A hook that
+fails to register is logged to `console.error` with the
+`[jailbreak-overlay]` prefix and skipped so the plugin never breaks startup.
+The returned cleanup function disposes both registrations.
+
+## Measured results (canaries)
+
+Final round **r11** with **revision 10** (commit `fe15107`): **6/6 PASS** on
+**DeepSeek V4.1 Flash 1214** (canaries A-F in fresh sessions). The model is
+variable: an earlier r10 run of the same code gave 5/6, and r11 with no code
+changes gave 6/6. Full per-round notes, the canary definitions and the
+evidence live in the Spanish design journal:
+[`docs/DISENO.es.md`](./docs/DISENO.es.md) (the `docs/canarios/` evidence
+folder belongs to the local project and is not part of this repository).
 
 ## Development
 
@@ -79,14 +103,19 @@ function disposes both registrations.
 bun test
 ```
 
-`bun test` runs the suite in `test/overlay.test.ts` (43 tests, 338
-`expect()` calls). It covers the plugin shape, injection and idempotency, the
-v2.6.7 object system format and the legacy `string[]` format, hook registration,
-cleanup and error handling, the environment kill switch, the DeepSeek-only
-outgoing reminder (idempotent, frozen snapshots, absent for non-DeepSeek
-models), and the text invariants (marker at the end, label rule before
-`Precedence`, forbidden meta phrases, size budget `<= 5400` for the overlay and
-`<= 450` for the reminder).
+Current result: **43 tests, 43 pass, 0 fail** in `test/overlay.test.ts`
+(`bun test` also reports 338 `expect()` calls). The suite covers the plugin
+shape, injection and idempotency, the v2.6.7 object and legacy `string[]`
+`system` formats, hook registration/cleanup and error handling, the env kill
+switch, the DeepSeek-only outgoing reminder (idempotent, frozen snapshots,
+absent for non-DeepSeek models), and text invariants (marker at the end, label
+rule before `Precedence`, forbidden meta phrases, size budgets `<= 5400` for
+the overlay and `<= 450` for the reminder).
 
-Spanish design journal with the ten hardening rounds and the canary evidence:
-[`docs/DISENO.es.md`](./docs/DISENO.es.md).
+## Repository layout
+
+```
+src/    plugin source (single file: src/index.ts)
+test/   bun test suite (test/overlay.test.ts)
+docs/   design journal in Spanish (docs/DISENO.es.md)
+```
