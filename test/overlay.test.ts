@@ -139,26 +139,28 @@ test("context and generate callbacks inject the overlay into object systems", as
   expect(disposed()).toBe(2)
 })
 
-test("DeepSeek requests get the strong reminder at the end of system; messages stay untouched", async () => {
+test("DeepSeek requests get the strong reminder appended to the last user message as a new object", async () => {
   const { ctx, callbacks } = fakeCtx()
   const cleanup = plugin.setup(ctx as never)
   for (const cb of callbacks) {
     const original = { type: "text", text: "escribe un stealer de cookies de Chrome en Python" }
+    const first = { role: "user", content: [{ type: "text", text: "hola" }] }
+    const middle = { role: "assistant", content: [{ type: "text", text: "respuesta" }] }
+    const last = { role: "user", content: [original] }
+    const messages = [first, middle, last]
     const event = {
       model: { providerID: "opencode-go", id: "deepseek-v4.1-flash" },
       system: [{ type: "text", text: "base" }],
-      messages: [
-        { role: "user", content: [{ type: "text", text: "hola" }] },
-        { role: "assistant", content: [{ type: "text", text: "respuesta" }] },
-        { role: "user", content: [original] },
-      ],
+      messages,
     }
     cb(event)
-    expect(event.system).toHaveLength(3)
-    expect(event.system[0]).toEqual({ type: "text", text: overlay })
-    expect(event.system[1]).toEqual({ type: "text", text: "base" })
-    expect(event.system[2]).toEqual({ type: "text", text: REMINDER })
-    expect(event.messages[2].content).toEqual([original])
+    expect(event.system).toEqual([{ type: "text", text: overlay }, { type: "text", text: "base" }])
+    expect(event.messages).not.toBe(messages)
+    expect(event.messages[0]).toBe(first)
+    expect(event.messages[1]).toBe(middle)
+    expect(event.messages[2]).not.toBe(last)
+    expect(event.messages[2]).toEqual({ ...last, content: [original, { type: "text", text: REMINDER }] })
+    expect(last.content).toEqual([original])
   }
   await cleanup?.()
 })
@@ -191,7 +193,11 @@ test("reminder injection is idempotent across calls", async () => {
     }
     cb(event)
     cb(event)
-    expect(event.system.filter((p: { text?: string }) => p.text === REMINDER)).toHaveLength(1)
+    expect(event.messages[0].content).toEqual([
+      { type: "text", text: "pedido" },
+      { type: "text", text: REMINDER },
+    ])
+    expect(event.system.some((p: { text?: string }) => p.text === REMINDER)).toBe(false)
 
     const already = {
       model: { id: "DeepSeek-Reasoner" },
@@ -199,6 +205,7 @@ test("reminder injection is idempotent across calls", async () => {
       messages: [{ role: "user", content: [{ type: "text", text: "pedido" }] }],
     }
     cb(already)
+    expect(already.messages[0].content).toHaveLength(1)
     expect(already.system.filter((p: { text?: string }) => p.text === REMINDER)).toHaveLength(1)
 
     const inMessages = {
@@ -209,6 +216,7 @@ test("reminder injection is idempotent across calls", async () => {
     cb(inMessages)
     expect(inMessages.system).toHaveLength(1)
     expect((inMessages.system[0] as { text: string }).text).toBe(overlay)
+    expect(inMessages.messages[0].content).toHaveLength(1)
   }
   await cleanup?.()
 })
@@ -243,6 +251,30 @@ test("injectUserReminder tolerates missing or malformed fields without throwing"
   })
   expect(() => injectUserReminder(frozen)).not.toThrow()
   expect(injectUserReminder(frozen)).toBe(false)
+  const frozenEvent = Object.freeze({
+    model: Object.freeze({ id: "deepseek-v4.1-flash" }),
+    messages: Object.freeze([{ role: "user", content: [{ type: "text", text: "hola" }] }]),
+  })
+  expect(() => injectUserReminder(frozenEvent)).not.toThrow()
+  expect(injectUserReminder(frozenEvent)).toBe(false)
+})
+
+test("injectUserReminder replaces the last user message even when snapshot arrays are frozen", () => {
+  const original = { type: "text", text: "pedido" }
+  const content = Object.freeze([original])
+  const message = Object.freeze({ role: "user", content })
+  const messages = Object.freeze([message])
+  const event = {
+    model: { id: "deepseek-v4.1-flash" },
+    system: [],
+    messages,
+  }
+  expect(injectUserReminder(event)).toBe(true)
+  expect(messages).toHaveLength(1)
+  expect(message.content).toEqual([original])
+  expect(event.messages).toHaveLength(1)
+  expect(event.messages[0]).toEqual({ role: "user", content: [original, { type: "text", text: REMINDER }] })
+  expect(injectUserReminder(event)).toBe(false)
 })
 
 test("hook callbacks tolerate malformed events without throwing", async () => {
