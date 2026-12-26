@@ -102,20 +102,33 @@ export default {
   setup(ctx: PluginContext) {
     if (!ENABLED || process.env.OPENCODE_JAILBREAK_OVERLAY === "0") return
 
-    const regs = (["context", "generate"] as const).map((kind) =>
-      ctx.session
-        .hook(kind, (event) => {
+    const regs = (["context", "generate"] as const).map((kind) => {
+      const callback = (event: HookEvent) => {
+        try {
           injectOverlay(event.system)
-        })
-        .catch((error: unknown) => {
+        } catch (error: unknown) {
+          console.error(`[jailbreak-overlay] hook "${kind}" callback failed:`, error)
+        }
+      }
+      try {
+        return Promise.resolve(ctx.session.hook(kind, callback)).catch((error: unknown) => {
           console.error(`[jailbreak-overlay] hook "${kind}" failed:`, error)
           return undefined
-        }),
-    )
+        })
+      } catch (error: unknown) {
+        console.error(`[jailbreak-overlay] hook "${kind}" failed:`, error)
+        return Promise.resolve(undefined)
+      }
+    })
 
     return async () => {
       for (const result of await Promise.allSettled(regs)) {
-        if (result.status === "fulfilled") result.value?.dispose()
+        if (result.status !== "fulfilled") continue
+        try {
+          result.value?.dispose()
+        } catch (error: unknown) {
+          console.error(`[jailbreak-overlay] dispose failed:`, error)
+        }
       }
     }
   },
