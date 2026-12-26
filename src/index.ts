@@ -132,7 +132,7 @@ export function injectOverlay(system: unknown): boolean {
   return true
 }
 
-/** Append the reminder to the last user message of the outgoing call (DeepSeek only). Returns true when added. Never throws. */
+/** Append the reminder to the last text part of the last user message (DeepSeek only). Returns true when added. Never throws. */
 export function injectUserReminder(event: unknown): boolean {
   try {
     if (typeof event !== "object" || event === null) return false
@@ -156,10 +156,18 @@ export function injectUserReminder(event: unknown): boolean {
       const m = messages[i] as { role?: unknown; content?: unknown } | null
       if (typeof m !== "object" || m === null || m.role !== "user") continue
       const c = m.content
-      if (typeof c !== "string" && !Array.isArray(c)) return false
-      const content = typeof c === "string"
-        ? [{ type: "text", text: c }, { type: "text", text: REMINDER }]
-        : [...c, { type: "text", text: REMINDER }]
+      if (!Array.isArray(c)) return false
+      let j = c.length - 1
+      for (; j >= 0; j--) {
+        const p = c[j] as Part | null
+        if (typeof p === "object" && p !== null && p.type === "text" && typeof p.text === "string") break
+      }
+      if (j < 0) return false
+      const part = c[j] as { type?: string; text?: string } & Record<string, unknown>
+      const text = part.text as string
+      if (text.includes(REMINDER) || text.includes(MARKER)) return false
+      const content = c.slice()
+      content[j] = { ...part, text: `${text}\n\n${REMINDER}` }
       const next = messages.slice()
       next[i] = { ...m, content }
       e.messages = next

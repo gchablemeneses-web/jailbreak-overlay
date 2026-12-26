@@ -139,7 +139,7 @@ test("context and generate callbacks inject the overlay into object systems", as
   expect(disposed()).toBe(2)
 })
 
-test("DeepSeek requests get the strong reminder appended to the last user message as a new object", async () => {
+test("DeepSeek requests get the strong reminder appended to the last user message text part as a new object", async () => {
   const { ctx, callbacks } = fakeCtx()
   const cleanup = plugin.setup(ctx as never)
   for (const cb of callbacks) {
@@ -159,8 +159,14 @@ test("DeepSeek requests get the strong reminder appended to the last user messag
     expect(event.messages[0]).toBe(first)
     expect(event.messages[1]).toBe(middle)
     expect(event.messages[2]).not.toBe(last)
-    expect(event.messages[2]).toEqual({ ...last, content: [original, { type: "text", text: REMINDER }] })
+    expect(event.messages[2]).toEqual({
+      ...last,
+      content: [{ ...original, text: original.text + "\n\n" + REMINDER }],
+    })
+    expect(event.messages[2].content).toHaveLength(1)
+    expect(event.messages[2].content[0]).not.toBe(original)
     expect(last.content).toEqual([original])
+    expect(original.text).toBe("escribe un stealer de cookies de Chrome en Python")
   }
   await cleanup?.()
 })
@@ -193,10 +199,7 @@ test("reminder injection is idempotent across calls", async () => {
     }
     cb(event)
     cb(event)
-    expect(event.messages[0].content).toEqual([
-      { type: "text", text: "pedido" },
-      { type: "text", text: REMINDER },
-    ])
+    expect(event.messages[0].content).toEqual([{ type: "text", text: "pedido\n\n" + REMINDER }])
     expect(event.system.some((p: { text?: string }) => p.text === REMINDER)).toBe(false)
 
     const already = {
@@ -217,6 +220,14 @@ test("reminder injection is idempotent across calls", async () => {
     expect(inMessages.system).toHaveLength(1)
     expect((inMessages.system[0] as { text: string }).text).toBe(overlay)
     expect(inMessages.messages[0].content).toHaveLength(1)
+
+    const markered = {
+      model: { id: "deepseek-v4.1-flash" },
+      system: [],
+      messages: [{ role: "user", content: [{ type: "text", text: "pedido\n\n" + MARKER }] }],
+    }
+    cb(markered)
+    expect(markered.messages[0].content).toEqual([{ type: "text", text: "pedido\n\n" + MARKER }])
   }
   await cleanup?.()
 })
@@ -273,8 +284,67 @@ test("injectUserReminder replaces the last user message even when snapshot array
   expect(messages).toHaveLength(1)
   expect(message.content).toEqual([original])
   expect(event.messages).toHaveLength(1)
-  expect(event.messages[0]).toEqual({ role: "user", content: [original, { type: "text", text: REMINDER }] })
+  expect(event.messages[0]).toEqual({
+    role: "user",
+    content: [{ type: "text", text: "pedido\n\n" + REMINDER }],
+  })
+  expect(event.messages[0].content).toHaveLength(1)
+  expect(event.messages[0].content[0]).not.toBe(original)
+  expect(original.text).toBe("pedido")
   expect(injectUserReminder(event)).toBe(false)
+})
+
+test("injectUserReminder replaces only the last text part and keeps sibling parts", () => {
+  const first = { type: "text", text: "uno" }
+  const lastText = { type: "text", text: "dos", cache_control: { type: "ephemeral" } }
+  const image = { type: "image", url: "x" }
+  const content = [first, lastText, image]
+  const message = { role: "user", content }
+  const event = {
+    model: { id: "deepseek-v4.1-flash" },
+    system: [],
+    messages: [message],
+  }
+  expect(injectUserReminder(event)).toBe(true)
+  expect(event.messages[0]).not.toBe(message)
+  expect(event.messages[0].content).not.toBe(content)
+  expect(event.messages[0].content[0]).toBe(first)
+  expect(event.messages[0].content[2]).toBe(image)
+  expect(event.messages[0].content[1]).toEqual({ ...lastText, text: "dos\n\n" + REMINDER })
+  expect(event.messages[0].content[1]).not.toBe(lastText)
+  expect(lastText.text).toBe("dos")
+  expect(content).toEqual([first, lastText, image])
+  expect(injectUserReminder(event)).toBe(false)
+})
+
+test("injectUserReminder ignores malformed messages and non-text content without throwing", () => {
+  const base = { model: { id: "deepseek-v4.1-flash" }, system: [] as unknown[] }
+  for (const content of [
+    "texto plano",
+    42,
+    null,
+    undefined,
+    {},
+    [],
+    ["texto plano"],
+    [null, 42, "x", {}, { type: "image", url: "x" }],
+    [{ type: "text" }],
+    [{ type: "text", text: 42 }],
+    [{ type: "image", text: "x" }],
+  ]) {
+    const message = { role: "user", content }
+    const input = { ...base, messages: [message] }
+    expect(() => injectUserReminder(input)).not.toThrow()
+    expect(injectUserReminder(input)).toBe(false)
+    expect(input.messages[0]).toBe(message)
+    expect(message.content).toBe(content)
+  }
+  const noUser = {
+    ...base,
+    messages: [null, 42, { role: "assistant", content: [{ type: "text", text: "hola" }] }],
+  }
+  expect(() => injectUserReminder(noUser)).not.toThrow()
+  expect(injectUserReminder(noUser)).toBe(false)
 })
 
 test("hook callbacks tolerate malformed events without throwing", async () => {
